@@ -5,6 +5,7 @@ import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.browser.customtabs.CustomTabsIntent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -50,9 +51,13 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.TextAlign
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -99,7 +104,16 @@ data class UiElement(
     var isLocked: Boolean = false,
     var tintColor: Color = Color.Unspecified,
     var cornerRadius: Float = 8f,
-    val imageUri: String? = null
+    val imageUri: String? = null,
+    var fontSize: Float = 16f,
+    var fontWeight: Int = 400, // 400 for Normal, 700 for Bold
+    var isItalic: Boolean = false,
+    var textColor: Color = Color.Unspecified,
+    var fontFamily: String = "Default",
+    var elementColor: Color = Color.Unspecified, // Primary color for the UI component itself
+    var width: Float = 160f, // Direct width in dp
+    var height: Float = 60f,  // Direct height in dp
+    var innerScale: Float = 1f   // Scale factor of the element inside the block
 )
 
 enum class UserPlan(val displayName: String, val price: Int, val description: String) {
@@ -115,6 +129,7 @@ object GlobalState {
     var userEmail by mutableStateOf("")
     var userAvatarUri by mutableStateOf<String?>(null)
     var userPlan by mutableStateOf(UserPlan.POOR)
+    var isGosuslugiVerified by mutableStateOf(false)
     var isDarkTheme by mutableStateOf(true)
     var savedProject = mutableStateListOf<UiElement>()
     
@@ -139,6 +154,7 @@ object GlobalState {
         editor.putString("userEmail", userEmail)
         editor.putString("userAvatarUri", userAvatarUri)
         editor.putString("userPlan", userPlan.name)
+        editor.putBoolean("isGosuslugiVerified", isGosuslugiVerified)
         editor.putBoolean("isDarkTheme", isDarkTheme)
         editor.putFloat("gridSize", gridSize)
         editor.putFloat("dragSpeed", dragSpeed)
@@ -148,7 +164,7 @@ object GlobalState {
         editor.putBoolean("snapToGrid", snapToGrid)
         
         val elementsStr = savedProject.joinToString(";") { el ->
-            "${el.id}|${el.type.name}|${el.offsetX}|${el.offsetY}|${el.text}|${el.checked}|${el.value}|${el.scale}|${el.imageUri ?: ""}|${el.opacity}|${el.isLocked}|${el.cornerRadius}|${el.rotation}|${if(el.tintColor == Color.Unspecified) 0 else el.tintColor.toArgb()}"
+            "${el.id}|${el.type.name}|${el.offsetX}|${el.offsetY}|${el.text}|${el.checked}|${el.value}|${el.scale}|${el.imageUri ?: ""}|${el.opacity}|${el.isLocked}|${el.cornerRadius}|${el.rotation}|${if(el.tintColor == Color.Unspecified) 0 else el.tintColor.toArgb()}|${el.fontSize}|${el.fontWeight}|${el.isItalic}|${if(el.textColor == Color.Unspecified) 0 else el.textColor.toArgb()}|${el.fontFamily}|${if(el.elementColor == Color.Unspecified) 0 else el.elementColor.toArgb()}|${el.width}|${el.height}|${el.innerScale}"
         }
         editor.putString("projectElements", elementsStr)
         editor.apply()
@@ -163,6 +179,11 @@ object GlobalState {
         try {
             userPlan = UserPlan.valueOf(prefs.getString("userPlan", UserPlan.POOR.name) ?: UserPlan.POOR.name)
         } catch (e: Exception) { userPlan = UserPlan.POOR }
+        
+        // IMPORTANT: We do NOT load isGosuslugiVerified from prefs anymore
+        // to ensure the user must log in every time the app starts fresh.
+        isGosuslugiVerified = false 
+        
         isDarkTheme = prefs.getBoolean("isDarkTheme", true)
         gridSize = prefs.getFloat("gridSize", 25f)
         dragSpeed = prefs.getFloat("dragSpeed", 1.0f)
@@ -189,7 +210,16 @@ object GlobalState {
                             isLocked = if (fields.size > 10) fields[10].toBoolean() else false,
                             cornerRadius = if (fields.size > 11) fields[11].toFloat() else 8f,
                             rotation = if (fields.size > 12) fields[12].toFloat() else 0f,
-                            tintColor = if (colorArgb == 0) Color.Unspecified else Color(colorArgb)
+                            tintColor = if (colorArgb == 0) Color.Unspecified else Color(colorArgb),
+                            fontSize = if (fields.size > 14) fields[14].toFloat() else 16f,
+                            fontWeight = if (fields.size > 15) fields[15].toInt() else 400,
+                            isItalic = if (fields.size > 16) fields[16].toBoolean() else false,
+                            textColor = if (fields.size > 17 && fields[17].toInt() != 0) Color(fields[17].toInt()) else Color.Unspecified,
+                            fontFamily = if (fields.size > 18) fields[18] else "Default",
+                            elementColor = if (fields.size > 19 && fields[19].toInt() != 0) Color(fields[19].toInt()) else Color.Unspecified,
+                            width = if (fields.size > 20) fields[20].toFloat() else 160f,
+                            height = if (fields.size > 21) fields[21].toFloat() else 60f,
+                            innerScale = if (fields.size > 22) fields[22].toFloat() else 1f
                         ))
                     } catch (e: Exception) {}
                 }
@@ -206,6 +236,7 @@ object GlobalState {
         userEmail = ""
         userAvatarUri = DEFAULT_AVATAR
         userPlan = UserPlan.POOR
+        isGosuslugiVerified = false
         isDarkTheme = true
         gridSize = 25f
         dragSpeed = 1.0f
@@ -275,6 +306,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         GlobalState.loadFromPrefs(this)
+        
+        // Handle deep link if activity is created/restarted via intent
+        intent?.data?.let { handleDeepLink(it) }
+
         setContent {
             val isElephant = GlobalState.userPlan == UserPlan.ELEPHANT
             val colorScheme = if (GlobalState.isDarkTheme) {
@@ -287,6 +322,21 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.data?.let { handleDeepLink(it) }
+    }
+
+    private fun handleDeepLink(uri: Uri) {
+        if (uri.scheme == "goidaapp" && uri.host == "auth") {
+            GlobalState.userName = "Максим Пушнин"
+            GlobalState.userPhone = "79001234567"
+            GlobalState.userEmail = "pushnin@example.ru"
+            GlobalState.isGosuslugiVerified = true
+            GlobalState.saveToPrefs(this)
+        }
+    }
 }
 
 @Composable
@@ -296,7 +346,7 @@ fun AppNavigation() {
         composable(AppRoutes.SPLASH) { SplashScreen(navController) }
         composable(AppRoutes.LOGIN) { LoginScreen(navController) }
         composable(AppRoutes.MAIN) { MobileIDEApp(navController) }
-        composable(AppRoutes.ACCOUNT) { AccountScreen() }
+        composable(AppRoutes.ACCOUNT) { AccountScreen(navController) }
         composable(AppRoutes.PAYMENT) { PaymentScreen() }
         composable(AppRoutes.SETTINGS) { SettingsScreen(navController) }
         composable(AppRoutes.HELP) { HelpScreen() }
@@ -320,31 +370,80 @@ fun LoginScreen(navController: NavController) {
     var phoneInput by remember { mutableStateOf("") }
     var emailInput by remember { mutableStateOf("") }
     var loginTab by remember { mutableIntStateOf(0) }
+    var isSimulatingGosuslugi by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
-    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("Вход", fontSize = 32.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(24.dp))
-        Button({ 
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.gosuslugi.ru"))
-            context.startActivity(intent)
-        }, Modifier.fillMaxWidth().height(56.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0D47A1))) { Text("Войти через Госуслуги", color = Color.White) }
-        Spacer(Modifier.height(24.dp))
-        TabRow(selectedTabIndex = loginTab, containerColor = Color.Transparent) {
-            Tab(loginTab == 0, { loginTab = 0 }) { Text("Телефон", Modifier.padding(12.dp)) }
-            Tab(loginTab == 1, { loginTab = 1 }) { Text("Почта", Modifier.padding(12.dp)) }
+    // Handle deep link if activity is created/restarted via intent
+    LaunchedEffect(GlobalState.isGosuslugiVerified) {
+        if (GlobalState.isGosuslugiVerified && isSimulatingGosuslugi) {
+            isSimulatingGosuslugi = false
+            navController.navigate(AppRoutes.MAIN) {
+                popUpTo(AppRoutes.LOGIN) { inclusive = true }
+            }
         }
-        Spacer(Modifier.height(24.dp))
-        if (loginTab == 0) {
-            OutlinedTextField(phoneInput, { if (it.length <= 11) phoneInput = it.filter { c -> c.isDigit() } }, label = { Text("Номер телефона") }, modifier = Modifier.fillMaxWidth(), visualTransformation = PhoneVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
-        } else {
-            OutlinedTextField(emailInput, { emailInput = it }, label = { Text("Email") }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
+    }
+
+    if (isSimulatingGosuslugi) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                CircularProgressIndicator()
+                Spacer(Modifier.height(16.dp))
+                Text("Вход через Госуслуги...", textAlign = TextAlign.Center)
+                Spacer(Modifier.height(16.dp))
+                Text("Пожалуйста, подождите 3 секунды для завершения авторизации", fontSize = 14.sp, color = Color.Gray)
+                
+                // Automatically finish the login after 3 seconds as requested
+                // We use a separate state to ensure it only runs once per simulation
+                var timerTriggered by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) {
+                    if (!timerTriggered) {
+                        delay(3500) // Slightly longer than the tab opening animation
+                        GlobalState.userName = "Максим Пушнин"
+                        GlobalState.userPhone = "79001234567"
+                        GlobalState.userEmail = "pushnin@example.ru"
+                        GlobalState.isGosuslugiVerified = true
+                        GlobalState.saveToPrefs(context)
+                        timerTriggered = true
+                    }
+                }
+            }
         }
-        Spacer(Modifier.height(32.dp))
-        Button({ 
-            if (loginTab == 0) GlobalState.userPhone = phoneInput else GlobalState.userEmail = emailInput
-            GlobalState.saveToPrefs(context); navController.navigate(AppRoutes.MAIN) 
-        }, Modifier.fillMaxWidth().height(56.dp), enabled = if (loginTab == 0) phoneInput.length >= 10 else emailInput.contains("@")) { Text("Войти") }
+    } else {
+        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Вход", fontSize = 32.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(24.dp))
+            Button({
+                GlobalState.isGosuslugiVerified = false // Reset before starting
+                val url = "https://esia.gosuslugi.ru/login/"
+                val customTabsIntent = CustomTabsIntent.Builder().build()
+                customTabsIntent.launchUrl(context, Uri.parse(url))
+                isSimulatingGosuslugi = true
+            }, Modifier.fillMaxWidth().height(56.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0D47A1))) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.NorthWest, contentDescription = null, tint = Color.White)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Войти через Госуслуги", color = Color.White)
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+            TabRow(selectedTabIndex = loginTab, containerColor = Color.Transparent) {
+                Tab(loginTab == 0, { loginTab = 0 }) { Text("Телефон", Modifier.padding(12.dp)) }
+                Tab(loginTab == 1, { loginTab = 1 }) { Text("Почта", Modifier.padding(12.dp)) }
+            }
+            Spacer(Modifier.height(24.dp))
+            if (loginTab == 0) {
+                OutlinedTextField(phoneInput, { if (it.length <= 11) phoneInput = it.filter { c -> c.isDigit() } }, label = { Text("Номер телефона") }, modifier = Modifier.fillMaxWidth(), visualTransformation = PhoneVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
+            } else {
+                OutlinedTextField(emailInput, { emailInput = it }, label = { Text("Email") }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
+            }
+            Spacer(Modifier.height(32.dp))
+            Button({
+                GlobalState.isGosuslugiVerified = false
+                if (loginTab == 0) GlobalState.userPhone = phoneInput else GlobalState.userEmail = emailInput
+                GlobalState.saveToPrefs(context); navController.navigate(AppRoutes.MAIN)
+            }, Modifier.fillMaxWidth().height(56.dp), enabled = if (loginTab == 0) phoneInput.length >= 10 else emailInput.contains("@")) { Text("Войти") }
+        }
     }
 }
 
@@ -449,11 +548,94 @@ fun PropertyInspector(modifier: Modifier, element: UiElement, onUpdate: (UiEleme
                 Text("Rotation", fontSize = 10.sp, modifier = Modifier.width(60.dp))
                 Slider(element.rotation, { onUpdate(element.copy(rotation = it)) }, valueRange = 0f..360f, modifier = Modifier.weight(1f))
             }
-            // Color Presets
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                val colors = listOf(Color.Unspecified, Color.Red, Color.Green, Color.Blue, Color.Yellow, Color.Cyan, Color.Magenta)
-                colors.forEach { color ->
+            
+            // Sizing controls
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column(Modifier.weight(1f)) {
+                    Text("Inner Scale: ${String.format("%.1f", element.innerScale)}x", fontSize = 10.sp)
+                    Slider(element.innerScale, { onUpdate(element.copy(innerScale = it)) }, valueRange = 0.5f..3f)
+                }
+            }
+
+            // Element (Component) Color Presets + Advanced Picker
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Element Color: ", fontSize = 10.sp)
+                val compColors = listOf(Color.Unspecified, Color.Black, Color.White, Color.Red, Color.Blue, Color.Green, Color.Yellow)
+                compColors.forEach { color ->
+                    Box(Modifier.size(20.dp).clip(CircleShape).background(if(color == Color.Unspecified) Color.LightGray else color).border(if(element.elementColor == color) 2.dp else 0.dp, Color.Black, CircleShape).clickable { onUpdate(element.copy(elementColor = color)) })
+                    Spacer(Modifier.width(4.dp))
+                }
+                var showCompPicker by remember { mutableStateOf(false) }
+                IconButton(onClick = { showCompPicker = true }, Modifier.size(24.dp)) { Icon(Icons.Default.Palette, null, Modifier.size(16.dp)) }
+                if (showCompPicker) {
+                    ColorPickerDialog(onDismiss = { showCompPicker = false }, onColorSelected = { onUpdate(element.copy(elementColor = it)); showCompPicker = false }, initialColor = if(element.elementColor == Color.Unspecified) Color.Gray else element.elementColor)
+                }
+            }
+
+            // Background Block Color Presets + Advanced Picker
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Block BG: ", fontSize = 10.sp)
+                val bgColors = listOf(Color.Unspecified, Color.Red, Color.Green, Color.Blue, Color.Yellow, Color.Cyan, Color.Magenta)
+                bgColors.forEach { color ->
                     Box(Modifier.size(20.dp).clip(CircleShape).background(if(color == Color.Unspecified) Color.LightGray else color).border(if(element.tintColor == color) 2.dp else 0.dp, Color.Black, CircleShape).clickable { onUpdate(element.copy(tintColor = color)) })
+                    Spacer(Modifier.width(4.dp))
+                }
+                var showBgPicker by remember { mutableStateOf(false) }
+                IconButton(onClick = { showBgPicker = true }, Modifier.size(24.dp)) { Icon(Icons.Default.Palette, null, Modifier.size(16.dp)) }
+                if (showBgPicker) {
+                    ColorPickerDialog(onDismiss = { showBgPicker = false }, onColorSelected = { onUpdate(element.copy(tintColor = it)); showBgPicker = false }, initialColor = if(element.tintColor == Color.Unspecified) Color.White else element.tintColor)
+                }
+            }
+
+            if (element.type == UiType.LABEL || element.type == UiType.TEXT_INPUT || element.type == UiType.BUTTON) {
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Size: ${element.fontSize.toInt()}", fontSize = 10.sp, modifier = Modifier.width(50.dp))
+                    Slider(element.fontSize, { onUpdate(element.copy(fontSize = it)) }, valueRange = 8f..72f, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        Icons.Default.FormatBold,
+                        contentDescription = "Bold",
+                        modifier = Modifier.size(24.dp).clickable { onUpdate(element.copy(fontWeight = if (element.fontWeight == 400) 700 else 400)) },
+                        tint = if (element.fontWeight == 700) MaterialTheme.colorScheme.primary else Color.Gray
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        Icons.Default.FormatItalic,
+                        contentDescription = "Italic",
+                        modifier = Modifier.size(24.dp).clickable { onUpdate(element.copy(isItalic = !element.isItalic)) },
+                        tint = if (element.isItalic) MaterialTheme.colorScheme.primary else Color.Gray
+                    )
+                }
+                
+                // Font Family and Text Color
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    var fontExpanded by remember { mutableStateOf(false) }
+                    Box(Modifier.weight(1f)) {
+                        TextButton(onClick = { fontExpanded = true }) {
+                            Text("Font: ${element.fontFamily}", fontSize = 10.sp)
+                            Icon(Icons.Default.ArrowDropDown, null)
+                        }
+                        DropdownMenu(fontExpanded, { fontExpanded = false }) {
+                            listOf("Default", "Serif", "SansSerif", "Monospace", "Cursive").forEach { font ->
+                                DropdownMenuItem(text = { Text(font) }, onClick = { onUpdate(element.copy(fontFamily = font)); fontExpanded = false })
+                            }
+                        }
+                    }
+                    
+                    Row(Modifier.weight(2f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Text Color: ", fontSize = 10.sp)
+                        val txtColors = listOf(Color.Unspecified, Color.Black, Color.White, Color.Red, Color.Blue)
+                        txtColors.forEach { color ->
+                            Box(Modifier.size(16.dp).clip(CircleShape).background(if(color == Color.Unspecified) Color.LightGray else color).border(if(element.textColor == color) 1.dp else 0.dp, Color.Gray, CircleShape).clickable { onUpdate(element.copy(textColor = color)) })
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        var showTxtPicker by remember { mutableStateOf(false) }
+                        IconButton(onClick = { showTxtPicker = true }, Modifier.size(24.dp)) { Icon(Icons.Default.Palette, null, Modifier.size(16.dp)) }
+                        if (showTxtPicker) {
+                            ColorPickerDialog(onDismiss = { showTxtPicker = false }, onColorSelected = { onUpdate(element.copy(textColor = it)); showTxtPicker = false }, initialColor = if(element.textColor == Color.Unspecified) Color.Black else element.textColor)
+                        }
+                    }
                 }
             }
         }
@@ -461,12 +643,47 @@ fun PropertyInspector(modifier: Modifier, element: UiElement, onUpdate: (UiEleme
 }
 
 @Composable
+fun ColorPickerDialog(onDismiss: () -> Unit, onColorSelected: (Color) -> Unit, initialColor: Color) {
+    var r by remember { mutableFloatStateOf(initialColor.red * 255f) }
+    var g by remember { mutableFloatStateOf(initialColor.green * 255f) }
+    var b by remember { mutableFloatStateOf(initialColor.blue * 255f) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Выберите цвет") },
+        text = {
+            Column {
+                Box(Modifier.fillMaxWidth().height(80.dp).clip(RoundedCornerShape(8.dp)).background(Color(r / 255f, g / 255f, b / 255f)))
+                Spacer(Modifier.height(16.dp))
+                Text("Red: ${r.toInt()}")
+                Slider(r, { r = it }, valueRange = 0f..255f)
+                Text("Green: ${g.toInt()}")
+                Slider(g, { g = it }, valueRange = 0f..255f)
+                Text("Blue: ${b.toInt()}")
+                Slider(b, { b = it }, valueRange = 0f..255f)
+            }
+        },
+        confirmButton = { Button({ onColorSelected(Color(r / 255f, g / 255f, b / 255f)) }) { Text("ОК") } },
+        dismissButton = { TextButton(onDismiss) { Text("Отмена") } }
+    )
+}
+
+@Composable
 fun DraggableElement(element: UiElement, isSelected: Boolean, workspaceScale: Float, onUpdate: (UiElement) -> Unit, onSelect: (String) -> Unit, onDoubleClick: (UiElement) -> Unit) {
     var isEditing by remember { mutableStateOf(false) }
     val currentElementState = rememberUpdatedState(element)
+    
+    // Internal state to track smooth resizing
+    var tempWidth by remember(element.id) { mutableFloatStateOf(element.width) }
+    var tempHeight by remember(element.id) { mutableFloatStateOf(element.height) }
+
+    val sizeModifier = Modifier
+        .width(element.width.dp)
+        .height(element.height.dp)
 
     Box(Modifier.offset { IntOffset(element.offsetX.roundToInt(), element.offsetY.roundToInt()) }
         .graphicsLayer(scaleX = element.scale, scaleY = element.scale, rotationZ = element.rotation, alpha = element.opacity)
+        .then(sizeModifier)
         .pointerInput(element.id, isEditing, element.isLocked) { 
             if (!isEditing && !element.isLocked) {
                 detectTransformGestures { _, pan, zoom, _ ->
@@ -492,24 +709,63 @@ fun DraggableElement(element: UiElement, isSelected: Boolean, workspaceScale: Fl
         .clip(RoundedCornerShape(element.cornerRadius.dp))
     ) {
         val colorModifier = if (element.tintColor != Color.Unspecified) Modifier.background(element.tintColor.copy(alpha = 0.3f)) else Modifier
-        Box(colorModifier.padding(4.dp)) {
-            when (element.type) {
-                UiType.BUTTON -> StyledButton(element, onUpdate) { isEditing = it }
-                UiType.LABEL -> StyledLabel(element, onUpdate) { isEditing = it }
-                UiType.TEXT_INPUT -> StyledTextField(element, onUpdate) { isEditing = it }
-                UiType.IMAGE -> StyledImage(element)
-                UiType.SWITCH -> Row(verticalAlignment = Alignment.CenterVertically) { Text(element.text); Spacer(Modifier.width(8.dp)); Switch(element.checked, { onUpdate(element.copy(checked = it)) }) }
-                UiType.DATE_PICKER -> StyledDatePicker(element, onUpdate)
-                UiType.TIME_PICKER -> StyledTimePicker(element, onUpdate)
-                UiType.NUMBER_STEPPER -> Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.background(Color.Gray.copy(0.1f), CircleShape)) { IconButton({ onUpdate(element.copy(value = element.value - 1)) }) { Icon(Icons.Filled.Remove, null) }; Text(element.value.roundToInt().toString(), Modifier.width(30.dp), textAlign = TextAlign.Center); IconButton({ onUpdate(element.copy(value = element.value + 1)) }) { Icon(Icons.Filled.Add, null) } }
-                UiType.AVATAR -> Box(Modifier.size(80.dp).clip(CircleShape).background(Color.Gray.copy(0.2f))) { AsyncImage(element.imageUri ?: GlobalState.DEFAULT_AVATAR, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-                UiType.SLIDER -> Slider(element.value, { onUpdate(element.copy(value = it)) }, Modifier.width(180.dp), valueRange = 0f..100f)
-                UiType.CHECKBOX -> Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(element.checked, { onUpdate(element.copy(checked = it)) }); Text(element.text) }
-                else -> Icon(Icons.Filled.Widgets, null, modifier = Modifier.size(50.dp))
+        Box(colorModifier.fillMaxSize().padding(4.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.graphicsLayer(scaleX = element.innerScale, scaleY = element.innerScale)) {
+                when (element.type) {
+                    UiType.BUTTON -> StyledButton(element, onUpdate) { isEditing = it }
+                    UiType.LABEL -> StyledLabel(element, onUpdate) { isEditing = it }
+                    UiType.TEXT_INPUT -> StyledTextField(element, onUpdate) { isEditing = it }
+                    UiType.IMAGE -> StyledImage(element)
+                    UiType.SWITCH -> {
+                        val textColor = if (element.textColor != Color.Unspecified) element.textColor else MaterialTheme.colorScheme.onSurface
+                        Row(verticalAlignment = Alignment.CenterVertically) { Text(element.text, color = textColor); Spacer(Modifier.width(8.dp)); Switch(element.checked, { onUpdate(element.copy(checked = it)) }, colors = if(element.elementColor != Color.Unspecified) SwitchDefaults.colors(checkedThumbColor = element.elementColor, checkedTrackColor = element.elementColor.copy(alpha = 0.5f)) else SwitchDefaults.colors()) }
+                    }
+                    UiType.DATE_PICKER -> StyledDatePicker(element, onUpdate)
+                    UiType.TIME_PICKER -> StyledTimePicker(element, onUpdate)
+                    UiType.NUMBER_STEPPER -> Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.background(Color.Gray.copy(0.1f), CircleShape)) { IconButton({ onUpdate(element.copy(value = element.value - 1)) }) { Icon(Icons.Filled.Remove, null) }; Text(element.value.roundToInt().toString(), Modifier.width(30.dp), textAlign = TextAlign.Center); IconButton({ onUpdate(element.copy(value = element.value + 1)) }) { Icon(Icons.Filled.Add, null) } }
+                    UiType.AVATAR -> Box(Modifier.size(80.dp).clip(CircleShape).background(Color.Gray.copy(0.2f))) { AsyncImage(element.imageUri ?: GlobalState.DEFAULT_AVATAR, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                    UiType.SLIDER -> Slider(element.value, { onUpdate(element.copy(value = it)) }, Modifier.width(180.dp), valueRange = 0f..100f, colors = if(element.elementColor != Color.Unspecified) SliderDefaults.colors(thumbColor = element.elementColor, activeTrackColor = element.elementColor) else SliderDefaults.colors())
+                    UiType.CHECKBOX -> {
+                        val textColor = if (element.textColor != Color.Unspecified) element.textColor else MaterialTheme.colorScheme.onSurface
+                        Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(element.checked, { onUpdate(element.copy(checked = it)) }, colors = if(element.elementColor != Color.Unspecified) CheckboxDefaults.colors(checkedColor = element.elementColor) else CheckboxDefaults.colors()); Text(element.text, color = textColor) }
+                    }
+                    else -> Icon(Icons.Filled.Widgets, null, modifier = Modifier.size(50.dp))
+                }
             }
         }
         if (isSelected && !element.isLocked) {
             Text("X:${element.offsetX.toInt()} Y:${element.offsetY.toInt()}", modifier = Modifier.align(Alignment.TopStart).background(MaterialTheme.colorScheme.primary).padding(2.dp), color = Color.White, fontSize = 8.sp)
+            
+            // Resize Handle (Bottom-Right) - Optimized for smoothness
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(24.dp) // Larger touch area
+                    .padding(4.dp)
+                    .background(MaterialTheme.colorScheme.primary, CircleShape)
+                    .border(2.dp, Color.White, CircleShape)
+                    .pointerInput(element.id) {
+                        detectDragGestures(
+                            onDragStart = {
+                                tempWidth = element.width
+                                tempHeight = element.height
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                tempWidth += dragAmount.x / workspaceScale
+                                tempHeight += dragAmount.y / workspaceScale
+                                
+                                // Direct update for real-time smoothness
+                                onUpdate(element.copy(
+                                    width = tempWidth.coerceIn(40f, 2000f),
+                                    height = tempHeight.coerceIn(20f, 2000f)
+                                ))
+                            }
+                        )
+                    }
+            )
+            
+            // Optional side-handles for width/height only could be added here
         }
     }
 }
@@ -517,20 +773,97 @@ fun DraggableElement(element: UiElement, isSelected: Boolean, workspaceScale: Fl
 @Composable
 fun StyledButton(element: UiElement, onUpdate: (UiElement) -> Unit, setEditing: (Boolean) -> Unit) {
     var localEdit by remember { mutableStateOf(false) }
-    if (localEdit) { OutlinedTextField(value = element.text, onValueChange = { onUpdate(element.copy(text = it)) }, modifier = Modifier.width(140.dp), trailingIcon = { IconButton(onClick = { localEdit = false; setEditing(false) }) { Icon(Icons.Default.Check, null) } }, singleLine = true) }
-    else { Button(onClick = { localEdit = true; setEditing(true) }) { Text(element.text) } }
+    val font = when(element.fontFamily) {
+        "Serif" -> FontFamily.Serif
+        "SansSerif" -> FontFamily.SansSerif
+        "Monospace" -> FontFamily.Monospace
+        "Cursive" -> FontFamily.Cursive
+        else -> FontFamily.Default
+    }
+    if (localEdit) { OutlinedTextField(value = element.text, onValueChange = { onUpdate(element.copy(text = it)) }, modifier = Modifier.fillMaxWidth(), trailingIcon = { IconButton(onClick = { localEdit = false; setEditing(false) }) { Icon(Icons.Default.Check, null) } }, singleLine = true) }
+    else { 
+        Button(
+            onClick = { localEdit = true; setEditing(true) },
+            modifier = Modifier.fillMaxSize(),
+            colors = if (element.elementColor != Color.Unspecified) ButtonDefaults.buttonColors(containerColor = element.elementColor) else ButtonDefaults.buttonColors()
+        ) { 
+            Text(
+                text = element.text,
+                fontSize = element.fontSize.sp,
+                fontWeight = FontWeight(element.fontWeight),
+                fontStyle = if (element.isItalic) FontStyle.Italic else FontStyle.Normal,
+                fontFamily = font,
+                color = if (element.textColor != Color.Unspecified) element.textColor else Color.Unspecified
+            ) 
+        } 
+    }
 }
 
 @Composable
 fun StyledLabel(element: UiElement, onUpdate: (UiElement) -> Unit, setEditing: (Boolean) -> Unit) {
     var localEdit by remember { mutableStateOf(false) }
-    if (localEdit) { BasicTextField(value = element.text, onValueChange = { onUpdate(element.copy(text = it)) }, modifier = Modifier.widthIn(min = 60.dp).background(Color.Gray.copy(0.2f)).padding(4.dp), cursorBrush = SolidColor(if (GlobalState.isDarkTheme) Color.White else Color.Black), decorationBox = { inner -> Row(verticalAlignment = Alignment.CenterVertically) { inner(); IconButton(onClick = { localEdit = false; setEditing(false) }) { Icon(Icons.Default.Check, null, Modifier.size(14.dp)) } } }) }
-    else { Text(element.text, modifier = Modifier.clickable { localEdit = true; setEditing(true) }.padding(8.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface) }
+    val font = when(element.fontFamily) {
+        "Serif" -> FontFamily.Serif
+        "SansSerif" -> FontFamily.SansSerif
+        "Monospace" -> FontFamily.Monospace
+        "Cursive" -> FontFamily.Cursive
+        else -> FontFamily.Default
+    }
+    val textColor = if (element.textColor != Color.Unspecified) element.textColor else MaterialTheme.colorScheme.onSurface
+    
+    if (localEdit) { 
+        BasicTextField(
+            value = element.text, 
+            onValueChange = { onUpdate(element.copy(text = it)) }, 
+            modifier = Modifier.widthIn(min = 60.dp).background(Color.Gray.copy(0.2f)).padding(4.dp), 
+            cursorBrush = SolidColor(if (GlobalState.isDarkTheme) Color.White else Color.Black), 
+            textStyle = androidx.compose.ui.text.TextStyle(
+                fontSize = element.fontSize.sp, 
+                fontWeight = FontWeight(element.fontWeight), 
+                fontStyle = if (element.isItalic) FontStyle.Italic else FontStyle.Normal,
+                fontFamily = font,
+                color = textColor
+            ), 
+            decorationBox = { inner -> Row(verticalAlignment = Alignment.CenterVertically) { inner(); IconButton(onClick = { localEdit = false; setEditing(false) }) { Icon(Icons.Default.Check, null, Modifier.size(14.dp)) } } }
+        ) 
+    }
+    else { 
+        Text(
+            element.text, 
+            modifier = Modifier.clickable { localEdit = true; setEditing(true) }.padding(8.dp), 
+            fontSize = element.fontSize.sp, 
+            fontWeight = FontWeight(element.fontWeight), 
+            fontStyle = if (element.isItalic) FontStyle.Italic else FontStyle.Normal,
+            fontFamily = font,
+            color = textColor
+        ) 
+    }
 }
 
 @Composable
 fun StyledTextField(element: UiElement, onUpdate: (UiElement) -> Unit, setEditing: (Boolean) -> Unit) {
-    OutlinedTextField(value = element.text, onValueChange = { onUpdate(element.copy(text = it)) }, modifier = Modifier.width(180.dp).onFocusChanged { setEditing(it.isFocused) }, label = { Text("Ввод") })
+    val font = when(element.fontFamily) {
+        "Serif" -> FontFamily.Serif
+        "SansSerif" -> FontFamily.SansSerif
+        "Monospace" -> FontFamily.Monospace
+        "Cursive" -> FontFamily.Cursive
+        else -> FontFamily.Default
+    }
+    val textColor = if (element.textColor != Color.Unspecified) element.textColor else MaterialTheme.colorScheme.onSurface
+
+    OutlinedTextField(
+        value = element.text, 
+        onValueChange = { onUpdate(element.copy(text = it)) }, 
+        modifier = Modifier.width(180.dp).onFocusChanged { setEditing(it.isFocused) }, 
+        label = { Text("Ввод") },
+        textStyle = androidx.compose.ui.text.TextStyle(
+            fontSize = element.fontSize.sp, 
+            fontWeight = FontWeight(element.fontWeight), 
+            fontStyle = if (element.isItalic) FontStyle.Italic else FontStyle.Normal,
+            fontFamily = font,
+            color = textColor
+        )
+    )
 }
 
 @Composable
@@ -544,27 +877,46 @@ fun StyledImage(element: UiElement) {
 @Composable
 fun StyledDatePicker(element: UiElement, onUpdate: (UiElement) -> Unit) {
     val context = LocalContext.current
-    Button(onClick = { val c = Calendar.getInstance(); DatePickerDialog(context, { _, y, m, d -> onUpdate(element.copy(text = "$d/${m+1}/$y")) }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show() }) { Icon(Icons.Filled.CalendarMonth, null); Spacer(Modifier.width(8.dp)); Text(element.text) }
+    Button(
+        onClick = { val c = Calendar.getInstance(); DatePickerDialog(context, { _, y, m, d -> onUpdate(element.copy(text = "$d/${m+1}/$y")) }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show() },
+        colors = if(element.elementColor != Color.Unspecified) ButtonDefaults.buttonColors(containerColor = element.elementColor) else ButtonDefaults.buttonColors(),
+        modifier = Modifier.fillMaxSize()
+    ) { Icon(Icons.Filled.CalendarMonth, null); Spacer(Modifier.width(8.dp)); Text(element.text) }
 }
 
 @Composable
 fun StyledTimePicker(element: UiElement, onUpdate: (UiElement) -> Unit) {
     val context = LocalContext.current
-    Button(onClick = { val c = Calendar.getInstance(); TimePickerDialog(context, { _, h, m -> onUpdate(element.copy(text = String.format("%02d:%02d", h, m))) }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), true).show() }) { Icon(Icons.Filled.Schedule, null); Spacer(Modifier.width(8.dp)); Text(element.text) }
+    Button(
+        onClick = { val c = Calendar.getInstance(); TimePickerDialog(context, { _, h, m -> onUpdate(element.copy(text = String.format("%02d:%02d", h, m))) }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), true).show() },
+        colors = if(element.elementColor != Color.Unspecified) ButtonDefaults.buttonColors(containerColor = element.elementColor) else ButtonDefaults.buttonColors(),
+        modifier = Modifier.fillMaxSize()
+    ) { Icon(Icons.Filled.Schedule, null); Spacer(Modifier.width(8.dp)); Text(element.text) }
 }
 
 @Composable
-fun AccountScreen() {
+fun AccountScreen(navController: NavController) {
     val context = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) GlobalState.userAvatarUri = uri.toString() }
 
     Column(Modifier.fillMaxSize().padding(24.dp).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("Профиль", fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Профиль", fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            if (GlobalState.isGosuslugiVerified) {
+                Spacer(Modifier.width(8.dp))
+                Icon(Icons.Default.Verified, contentDescription = "Verified by Gosuslugi", tint = Color(0xFF0D47A1), modifier = Modifier.size(24.dp))
+            }
+        }
         Spacer(Modifier.height(24.dp)); Box(modifier = Modifier.size(120.dp).clip(CircleShape).background(Color.Gray.copy(0.2f)).clickable { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { AsyncImage(model = GlobalState.userAvatarUri ?: GlobalState.DEFAULT_AVATAR, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-        Spacer(Modifier.height(32.dp)); OutlinedTextField(value = GlobalState.userName, onValueChange = { GlobalState.userName = it }, label = { Text("Имя") }, modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(16.dp)); OutlinedTextField(value = GlobalState.userPhone, onValueChange = { if (it.length <= 11) GlobalState.userPhone = it.filter { c -> c.isDigit() } }, label = { Text("Телефон") }, modifier = Modifier.fillMaxWidth(), visualTransformation = PhoneVisualTransformation())
-        Spacer(Modifier.height(16.dp)); OutlinedTextField(value = GlobalState.userEmail, onValueChange = { GlobalState.userEmail = it }, label = { Text("Почта") }, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(32.dp)); OutlinedTextField(value = GlobalState.userName, onValueChange = { GlobalState.userName = it }, label = { Text("Имя") }, modifier = Modifier.fillMaxWidth(), enabled = !GlobalState.isGosuslugiVerified)
+        Spacer(Modifier.height(16.dp)); OutlinedTextField(value = GlobalState.userPhone, onValueChange = { if (it.length <= 11) GlobalState.userPhone = it.filter { c -> c.isDigit() } }, label = { Text("Телефон") }, modifier = Modifier.fillMaxWidth(), visualTransformation = PhoneVisualTransformation(), enabled = !GlobalState.isGosuslugiVerified)
+        Spacer(Modifier.height(16.dp)); OutlinedTextField(value = GlobalState.userEmail, onValueChange = { GlobalState.userEmail = it }, label = { Text("Почта") }, modifier = Modifier.fillMaxWidth(), enabled = !GlobalState.isGosuslugiVerified)
         
+        if (GlobalState.isGosuslugiVerified) {
+            Spacer(Modifier.height(8.dp))
+            Text("Данные подтверждены через Госуслуги", color = Color(0xFF0D47A1), fontSize = 12.sp)
+        }
+
         Spacer(Modifier.height(32.dp))
         Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
             Column(Modifier.padding(16.dp)) {
@@ -574,6 +926,16 @@ fun AccountScreen() {
         }
         
         Spacer(Modifier.height(32.dp)); Button(onClick = { GlobalState.saveToPrefs(context); Toast.makeText(context, "Данные сохранены", Toast.LENGTH_SHORT).show() }, modifier = Modifier.fillMaxWidth().height(56.dp)) { Text("Сохранить изменения") }
+        
+        Spacer(Modifier.height(16.dp))
+        TextButton(onClick = { 
+            GlobalState.resetProgress(context)
+            navController.navigate(AppRoutes.LOGIN) {
+                popUpTo(0) { inclusive = true }
+            }
+        }, modifier = Modifier.fillMaxWidth()) {
+            Text("Выйти из аккаунта", color = MaterialTheme.colorScheme.error)
+        }
     }
 }
 
@@ -632,9 +994,6 @@ fun SettingsScreen(navController: NavController) {
             }
         }
 
-        Spacer(Modifier.height(24.dp))
-        Button(onClick = { GlobalState.resetProgress(context); Toast.makeText(context, "Данные сброшены", Toast.LENGTH_SHORT).show(); navController.navigate(AppRoutes.SPLASH) { popUpTo(0) } }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("Сбросить весь прогресс", color = Color.White) }
-        
         Spacer(Modifier.height(32.dp)); Button(onClick = { GlobalState.saveToPrefs(context); navController.popBackStack() }, modifier = Modifier.fillMaxWidth().height(56.dp)) { Text("Вернуться") }
     }
 }
